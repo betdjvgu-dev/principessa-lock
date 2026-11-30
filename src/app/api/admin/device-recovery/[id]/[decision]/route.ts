@@ -12,7 +12,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (limited) return limited;
   const { id, decision } = await context.params;
   if (!transferUuid(id) || !["approve", "reject"].includes(decision)) return jsonError(400, "Invalid recovery decision.");
-  const { error } = await getSupabaseAdminClient().rpc("decide_device_recovery", {
+  const body = await request.json().catch(() => null);
+  const reference = body?.reference;
+  if (reference != null && (typeof reference !== "string" || !/^[0-9a-f]{8}$/i.test(reference))) return jsonError(400, "Enter the eight-character reference from the owner.");
+  const { error } = await getSupabaseAdminClient().rpc("decide_phone_recovery", {
+    p_reference: reference ?? null,
     p_id: id, p_approve: decision === "approve", p_actor: `admin:${auth.identity.id}`,
   });
   return error ? recoveryError(error) : jsonOk({ ok: true });

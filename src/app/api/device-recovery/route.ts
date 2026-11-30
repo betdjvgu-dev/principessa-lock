@@ -19,29 +19,13 @@ export async function POST(request: Request) {
     return jsonError(400, "Original device details, device identity and a secure credential are required.");
   }
   const db = getSupabaseAdminClient();
-  let recoveryUsername = username;
-  if (!recoveryUsername) {
-    type Sub = { username: string | null; status: string };
-    const { data: device, error: lookupError } = await db.from("devices")
-      .select("device_name,access_revoked_at,subs(username,status)")
-      .eq("hardware_id_hash", hardwareIdHash!)
-      .maybeSingle<{ device_name: string; access_revoked_at: string | null; subs: Sub | Sub[] | null }>();
-    if (lookupError) return recoveryError({});
-    const sub = Array.isArray(device?.subs) ? device.subs[0] : device?.subs;
-    if (!device || device.access_revoked_at || sub?.status !== "active" || !sub.username ||
-        device.device_name.trim().toLowerCase() !== deviceName.trim().toLowerCase()) {
-      return recoveryError({ message: "recovery_unavailable" });
-    }
-    // Resolve the internal handle server-side, but STILL require the existing SQL
-    // admin approval and exact candidate-secret check before returning any identity.
-    recoveryUsername = sub.username;
-  }
-  const { data, error } = await db.rpc("request_device_recovery", {
-    p_hardware: hardwareIdHash, p_username: recoveryUsername, p_secret_hash: hashDeviceSecret(deviceSecret),
+  const { data, error } = await db.rpc("request_phone_recovery", {
+    p_hardware: hardwareIdHash, p_name: deviceName, p_username: username || null, p_secret_hash: hashDeviceSecret(deviceSecret),
   });
   if (error) return recoveryError(error);
   if (data?.status === "pending") return jsonError(409,
-    "Recovery requested. Waiting for Principessa's approval. Tap Recover / Check again after approval.");
+    data.reference ? `New phone recovery: send reference ${data.reference} to Principessa through your usual contact. After approval, tap Recover again.`
+      : "Recovery requested. Waiting for Principessa's approval. Tap Recover / Check again after approval.");
   if (data?.status !== "approved" || !data.deviceId) return recoveryError({});
   return jsonOk({ ok: true, recovered: true, status: "active", username: data.username,
     deviceName: data.deviceName, existingSessionId: data.sessionId,

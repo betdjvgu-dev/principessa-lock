@@ -110,20 +110,20 @@ export async function POST(request: Request) {
         return registerWithAccessCode(validation.data, activationCode);
       }
 
-      const { error: updateError } = await supabase
+      const { data: updated, error: updateError } = await supabase
         .from("devices")
         .update({
           device_name: deviceName,
-          device_secret_created_at: new Date().toISOString(),
-          device_secret_hash: hashDeviceSecret(deviceSecret),
-          device_secret_rotated_at: new Date().toISOString(),
           timezone: timezone ?? null,
           device_manufacturer: deviceManufacturer ?? null,
           device_model: deviceModel ?? null,
           android_release: androidRelease ?? null,
           android_sdk_int: androidSdkInt ?? null,
         })
-        .eq("id", existingDevice.id);
+        .eq("id", existingDevice.id)
+        .eq("device_secret_hash", existingDevice.device_secret_hash!)
+        .eq("hardware_id_hash", hardwareIdHash)
+        .select("id").maybeSingle();
 
       if (updateError) {
         if (updateError.message?.startsWith("transfer_")) return transferError(updateError);
@@ -134,6 +134,7 @@ export async function POST(request: Request) {
         return jsonSupabaseError("Failed to recover the existing registration.", updateError);
       }
 
+      if (!updated) return jsonError(403, "This device credential is no longer current.");
       return jsonOk(
         {
           device: {

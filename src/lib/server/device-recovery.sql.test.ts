@@ -14,12 +14,15 @@ beforeAll(async () => {
   await db.exec(`create role anon; create role authenticated; create role service_role;
     create table subs(id uuid primary key,username text,status text);
     create table devices(id uuid primary key,sub_id uuid references subs(id),device_name text,
-      hardware_id_hash text unique,device_secret_hash text unique,device_secret_created_at timestamptz,device_secret_rotated_at timestamptz);
+      hardware_id_hash text unique,device_secret_hash text unique,device_secret_created_at timestamptz,device_secret_rotated_at timestamptz,fcm_token text,
+      installed_apps jsonb,device_manufacturer text,device_model text,android_release text,android_sdk_int integer,
+      last_latitude double precision,last_longitude double precision,last_location_at timestamptz,last_location_accuracy_m double precision);
     create table sessions(id uuid primary key default gen_random_uuid(),device_id uuid references devices(id),status text,starts_at timestamptz);
     create table private_messages(sub_id uuid references subs(id),message text);`);
   await db.exec(readFileSync("supabase/phase-access-transfers-20260928.sql", "utf8"));
   await db.exec(readFileSync("supabase/phase-device-recovery-20261007.sql", "utf8"));
-  await db.exec(readFileSync("supabase/phase-device-recovery-20261007.sql", "utf8"));
+  await db.exec(readFileSync("supabase/phase-replacement-phone-recovery-20261130.sql", "utf8"));
+  await db.exec(readFileSync("supabase/phase-replacement-phone-recovery-20261130.sql", "utf8"));
 }, 60000);
 afterAll(async () => { await db?.close(); });
 beforeEach(async () => {
@@ -94,6 +97,49 @@ it("revoked devices and archived accounts cannot request recovery", async () => 
 it("database clients cannot invoke recovery functions or read candidate hashes", async () => {
   await db.exec("set role anon");
   await expect(request()).rejects.toThrow("permission denied");
+  await expect(replacement()).rejects.toThrow("permission denied");
   await expect(db.query("select * from device_recovery_requests")).rejects.toThrow("permission denied");
   await db.exec("reset role");
+});
+const newPhone = "9".repeat(64);
+async function replacement(hw = newPhone, name = "phone", secret = candidate) {
+  return (await db.query<{v: Record<string,string>}>("select request_phone_recovery($1,$2,null,$3) v", [hw,name,secret])).rows[0].v;
+}
+async function approveReplacement(ref: string) {
+  return db.query("select decide_phone_recovery($1,true,'admin:test',$2)", [await id(),ref]);
+}
+it("moves only the approved candidate, preserving the same account/session without keeping the old push token", async () => {
+  await db.exec(`update devices set fcm_token='old-token',transfer_protected=true,last_location_at=now(),installed_apps='["old-app"]'`);
+  const sid = (await db.query<{id:string}>("insert into sessions(device_id,status,starts_at) values($1,'paused',now()) returning id",[device])).rows[0].id;
+  const pending = await replacement();
+  expect(pending).toEqual({status:"pending",reference:expect.stringMatching(/^[A-F0-9]{8}$/)});
+  expect(await replacement()).toEqual(pending);
+  await expect(replacement("8".repeat(64))).rejects.toThrow("recovery_pending");
+  await expect(decide()).rejects.toThrow("recovery_reference");
+  await expect(approveReplacement("invalid")).rejects.toThrow("recovery_reference");
+  expect((await db.query("select hardware_id_hash,device_secret_hash,fcm_token from devices")).rows)
+    .toEqual([{hardware_id_hash:hardware,device_secret_hash:old,fcm_token:"old-token"}]);
+  await approveReplacement(pending.reference);
+  const result = await replacement();
+  expect(result).toMatchObject({status:"approved",deviceId:device,username:"owner",sessionId:sid});
+  expect(await replacement()).toEqual(result);
+  expect((await db.query("select installed_apps,last_location_at from devices")).rows).toEqual([{installed_apps:[],last_location_at:null}]);
+  expect((await db.query("select hardware_id_hash,device_secret_hash,fcm_token from devices")).rows)
+    .toEqual([{hardware_id_hash:newPhone,device_secret_hash:candidate,fcm_token:null}]);
+  await expect(request()).rejects.toThrow("recovery_unavailable");
+});
+it("checks the registered name, expiry and current target ownership", async () => {
+  await expect(replacement(newPhone,"different")).rejects.toThrow("recovery_unavailable");
+  const { reference } = await replacement();
+  await db.query("insert into devices(id,sub_id,device_name,hardware_id_hash) values(gen_random_uuid(),$1,'other',$2)",[sub,newPhone]);
+  await expect(approveReplacement(reference)).rejects.toThrow("recovery_conflict");
+  await expect(replacement()).rejects.toThrow("recovery_unavailable");
+  await db.exec("update device_recovery_requests set expires_at=now()-interval '1 second'");
+  await expect(approveReplacement(reference)).rejects.toThrow("recovery_not_pending");
+});
+it("rejecting a replacement leaves the original binding untouched", async () => {
+  await replacement(); await decide(false);
+  await expect(replacement()).rejects.toThrow("recovery_rejected");
+  expect((await db.query("select hardware_id_hash,device_secret_hash from devices")).rows)
+    .toEqual([{hardware_id_hash:hardware,device_secret_hash:old}]);
 });

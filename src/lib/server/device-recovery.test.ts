@@ -19,7 +19,7 @@ it("pending requests reveal no identity or credential and SQL receives only hash
   m.rpc.mockResolvedValue({ data: { status: "pending" } });
   const res = await POST(req()); expect(res.status).toBe(409);
   expect(await res.text()).not.toContain(secret);
-  expect(m.rpc).toHaveBeenCalledWith("request_device_recovery", { p_hardware: body.hardwareIdHash, p_username: "owner", p_secret_hash: hashDeviceSecret(secret) });
+  expect(m.rpc).toHaveBeenCalledWith("request_phone_recovery", { p_hardware: body.hardwareIdHash, p_name:"Phone", p_username: "owner", p_secret_hash: hashDeviceSecret(secret) });
 });
 it("only approved candidate receives its own secret, never a database secret", async () => {
   m.rpc.mockResolvedValue({ data: { status: "approved", deviceId: id, username: "owner", deviceName: "Phone", sessionId: id } });
@@ -30,28 +30,20 @@ it.each([{}, { ...body, deviceSecret: undefined }, { ...body, hardwareIdHash: "b
   expect((await POST(req(value))).status).toBe(400); expect(m.rpc).not.toHaveBeenCalled();
 });
 it("device-name recovery resolves the handle privately and still waits for admin approval", async () => {
-  m.rpc.mockResolvedValue({ data: { status: "pending" } });
+  m.rpc.mockResolvedValue({ data: { status: "pending",reference:"012345AB" } });
   const response = await POST(req({ ...body, username: undefined, deviceName: " phone " }));
   expect(response.status).toBe(409);
-  expect(m.q.eq).toHaveBeenCalledWith("hardware_id_hash", body.hardwareIdHash);
-  expect(m.rpc).toHaveBeenCalledWith("request_device_recovery", expect.objectContaining({ p_username: "internal_123" }));
+  expect(m.rpc).toHaveBeenCalledWith("request_phone_recovery", expect.objectContaining({ p_username: null, p_name:"phone" }));
   const text = await response.text();
-  expect(text).not.toContain("internal_123"); expect(text).not.toContain(secret);
+  expect(text).toContain("012345AB"); expect(text).not.toContain("internal_123"); expect(text).not.toContain(secret);
 });
-it.each([null,
-  { device_name: "Different phone", subs: { username: "internal", status: "active" } },
-  { device_name: "Phone", access_revoked_at: "2026-11-01", subs: { username: "internal", status: "active" } },
-  { device_name: "Phone", subs: { username: "internal", status: "archived" } },
-  { device_name: "Phone", subs: { username: "internal", status: "invited" } },
-])("wrong name, missing identity, pending or revoked account cannot request recovery", async device => {
-  m.q.maybeSingle.mockResolvedValue({ data: device, error: null });
+it("unavailable accounts cannot recover by name", async () => {
+  m.rpc.mockResolvedValue({error:{message:"recovery_unavailable"}});
   expect((await POST(req({ ...body, username: undefined }))).status).toBe(403);
-  expect(m.rpc).not.toHaveBeenCalled();
 });
 it("metadata lookup outages fail temporarily and never approve recovery", async () => {
-  m.q.maybeSingle.mockResolvedValue({ data: null, error: { message: "offline" } });
+  m.rpc.mockResolvedValue({ data: null, error: { message: "offline" } });
   expect((await POST(req({ ...body, username: undefined }))).status).toBe(503);
-  expect(m.rpc).not.toHaveBeenCalled();
 });
 it("only a definitive rejection tells the client to discard its pending candidate", async () => {
   for (const message of ["recovery_pending", "recovery_unavailable", "recovery_rejected"]) {
@@ -70,7 +62,7 @@ it("admin authorization is mandatory", async () => {
 it("approval actor is derived from authenticated admin, not request", async () => {
   m.rpc.mockResolvedValue({ error: null });
   expect((await decide(req(), { params: Promise.resolve({ id, decision: "approve" }) })).status).toBe(200);
-  expect(m.rpc).toHaveBeenCalledWith("decide_device_recovery", { p_id: id, p_approve: true, p_actor: "admin:admin" });
+  expect(m.rpc).toHaveBeenCalledWith("decide_phone_recovery", { p_id: id, p_approve: true, p_actor: "admin:admin", p_reference:null });
 });
 it("unexpected database errors never leak credential details", async () => {
   m.rpc.mockResolvedValue({ error: { message: secret } });
